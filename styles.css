@@ -158,7 +158,6 @@ legend { font-size: .86rem; font-weight: 700; }
 .action-list button:hover { background: #e9eee2; }
 .action-list button > span:first-child { display: grid; place-items: center; background: #e2ebd8; border-radius: 8px; width: 43px; height: 43px; }
 .action-list small { display: block; color: var(--muted); font-weight: 500; }
-.scan-frame { min-height: 160px; display: grid; place-items: center; background: #e2ebd8; border-radius: 12px; color: var(--green); }
 .toast { position: fixed; bottom: 15px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 9px 15px; border-radius: 10px; background: var(--deep); color: white; width: max-content; max-width: calc(100% - 32px); box-shadow: 0 3px 14px #102d2355; font-size: .87rem; }
 .toast:empty { display: none; }
 @media (max-width: 1150px) {
@@ -197,3 +196,13 @@ legend { font-size: .86rem; font-weight: 700; }
 .api-form [role="status"]:empty { display: none; }
 .nutrition-source { background: #edf1e6; border-radius: 8px; padding: 9px; }
 .settings-row a, .nutrition-source a { color: var(--deep); }
+.calorie-goal { display: grid; gap: 5px; }
+.calorie-goal progress { width: 100%; height: 8px; border: 0; border-radius: 8px; overflow: hidden; background: #365b4c; appearance: none; }
+.calorie-goal progress::-webkit-progress-bar { background: #365b4c; border-radius: 8px; }
+.calorie-goal progress::-webkit-progress-value { background: var(--lime); border-radius: 8px; }
+.calorie-goal progress::-moz-progress-bar { background: var(--lime); border-radius: 8px; }
+.calorie-goal p { display: flex; justify-content: space-between; gap: 10px; color: #d5e8d7; font-size: .8rem; }
+#goal-help { margin: -7px 0 14px; font-size: .82rem; }
+.scan-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.scan-preview { max-height: 220px; object-fit: contain; background: var(--paper); border-radius: 10px; }
+.scan-preview[hidden] { display: none; }

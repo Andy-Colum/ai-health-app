@@ -1,4 +1,3 @@
-import { timingSafeEqual } from 'node:crypto';
 import { method, respond } from '../server/http.js';
 import { nutrientKeys } from '../server/nutrition.js';
 
@@ -17,22 +16,31 @@ const schema = {
   },
 };
 
-function authorized(header, expected) {
-  if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
-  const input = Buffer.from(header.slice(7));
-  const secret = Buffer.from(expected);
-  return input.length === secret.length && timingSafeEqual(input, secret);
+const requestsPerHour = 30;
+const maxConcurrent = 3;
+let windowStart = 0;
+let requests = 0;
+let pending = 0;
+
+function sameOrigin({ origin, host, 'sec-fetch-site': fetchSite }) {
+  if (!origin || !host || (fetchSite && fetchSite !== 'same-origin')) return false;
+  try {
+    const url = new URL(origin);
+    const secure = url.protocol === 'https:' || (!process.env.VERCEL && url.protocol === 'http:');
+    return secure && url.host === host;
+  } catch {
+    return false;
+  }
 }
 
 export default async function handler(request, response) {
   if (!method(request, response, 'POST')) return;
   const key = process.env.OPENAI_API_KEY;
-  const accessCode = process.env.PHOTO_ACCESS_CODE;
-  if (!key || !accessCode || accessCode.length < 24) {
-    return respond(response, 503, { message: 'Photo estimates are unavailable. You can enter nutrition manually.' });
+  if (!sameOrigin(request.headers)) {
+    return respond(response, 403, { message: 'Open the app page to estimate nutrition from a photo.' });
   }
-  if (!authorized(request.headers.authorization, accessCode)) {
-    return respond(response, 401, { message: 'Enter the photo-estimate access code.' });
+  if (!key) {
+    return respond(response, 503, { message: 'Photo estimates aren’t set up yet. You can enter the food manually.' });
   }
   if (!request.headers['content-type']?.toLowerCase().startsWith('application/json')) {
     return respond(response, 415, { message: 'Expected a JSON image upload.' });
@@ -42,6 +50,16 @@ export default async function handler(request, response) {
     return respond(response, 400, { message: 'Choose a supported photo under 1.5 MB after compression.' });
   }
 
+  const now = Date.now();
+  if (now - windowStart >= 3600000) {
+    windowStart = now;
+    requests = 0;
+  }
+  if (requests >= requestsPerHour || pending >= maxConcurrent) {
+    return respond(response, 429, { message: 'Photo estimates are busy. Try again later or enter the food manually.' });
+  }
+  requests++;
+  pending++;
   try {
     const result = await fetch('https://api.openai.com/v1/responses', {
       method: 'POST',
@@ -62,6 +80,9 @@ export default async function handler(request, response) {
       }),
       signal: AbortSignal.timeout(18000),
     });
+    if (result.status === 429) {
+      return respond(response, 429, { message: 'Photo estimates are temporarily at capacity. Try again later or enter the food manually.' });
+    }
     if (!result.ok) return respond(response, 502, { message: 'Photo estimation is temporarily unavailable. Enter the values manually.' });
     const payload = await result.json();
     const text = payload.output?.flatMap(item => item.content || []).find(item => item.type === 'output_text')?.text;
@@ -82,5 +103,7 @@ export default async function handler(request, response) {
     });
   } catch {
     return respond(response, 502, { message: 'Photo estimation is temporarily unavailable. Enter the values manually.' });
+  } finally {
+    pending--;
   }
 }

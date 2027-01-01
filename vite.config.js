@@ -7,7 +7,7 @@ const routes = new Map([['/api/food', food], ['/api/estimate', estimate]]);
 export default defineConfig(({ mode }) => {
   // Only the server sees these values. Vite exposes no variables without its public prefix.
   const env = loadEnv(mode, process.cwd(), '');
-  for (const name of ['OPENAI_API_KEY', 'PHOTO_ACCESS_CODE', 'OPENAI_VISION_MODEL']) {
+  for (const name of ['OPENAI_API_KEY', 'OPENAI_VISION_MODEL']) {
     if (env[name] && !process.env[name]) process.env[name] = env[name];
   }
 

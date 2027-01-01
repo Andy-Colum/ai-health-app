@@ -20,7 +20,7 @@ const snapshot = ({ name, photo, source, barcode, reference, ...food }) => ({
 });
 const entry = (food, servings, date) => ({ id: crypto.randomUUID(), food: snapshot(food), servings, date });
 const initial = {
-  recipes: [], logs: [], plans: [], pantry: [],
+  recipes: [], logs: [], plans: [], pantry: [], calorieGoal: null,
 };
 const storageKey = 'ai-health-tracker-v1';
 let state;
@@ -103,6 +103,18 @@ function daySummary() {
   ]));
   return { logs, totals };
 }
+function calorieProgress(calories) {
+  const goal = state.calorieGoal;
+  if (!goal) return '<button type="button" class="text-button light" data-action="nav" data-id="profile">Set a calorie goal</button>';
+
+  const difference = goal - calories;
+  const remaining = difference === 0 ? 'Goal reached'
+    : Math.abs(difference).toLocaleString('en-US') + (difference > 0 ? ' kcal left' : ' kcal over');
+  return `<div class="calorie-goal">
+    <progress aria-label="Daily calorie goal" value="${Math.min(calories, goal)}" max="${goal}"></progress>
+    <p><span>Goal: ${goal.toLocaleString('en-US')} kcal</span><span>${remaining}</span></p>
+  </div>`;
+}
 function macroChart(totals) {
   const energy = totals.protein * 4 + totals.carbs * 4 + totals.fat * 9;
   const protein = energy ? totals.protein * 400 / energy : 0;
@@ -112,6 +124,7 @@ function macroChart(totals) {
     : '#365b4c';
   return `<div class="nutrition-card">
     <div class="energy"><span>Calories logged</span><strong>${Math.round(totals.calories).toLocaleString('en-US')}</strong><span>kcal</span></div>
+    ${calorieProgress(Math.round(totals.calories))}
     <div class="macro-body">
       <div class="ring" style="--ring: ${fill}" aria-hidden="true"><div>Macros</div></div>
       <div class="macro-legend">
@@ -215,6 +228,12 @@ function planView() {
 function profileView() {
   return `${heading('Profile', '')}
     <section class="panel profile-panel">
+      <h2>Nutrition goals</h2>
+      <form id="goal-form">
+        <label>Daily calorie goal (kcal)<input name="calorie-goal" type="number" inputmode="numeric" min="1" max="10000" step="1" value="${esc(state.calorieGoal)}" aria-describedby="goal-help"></label>
+        <button class="button primary">Save goal</button>
+      </form>
+      <p id="goal-help" class="muted">Leave blank to clear your goal.</p>
       <div class="settings-row"><div><h3>Data storage</h3><p>Your recipes, meals, and food log are stored in this browser. They do not sync across devices.</p></div></div>
       <div class="settings-row"><div><h3>Food data</h3><p>Barcode matches come from <a href="https://world.openfoodfacts.org/" rel="noreferrer" target="_blank">Open Food Facts</a>.</p></div></div>
       <div class="settings-row"><div><h3>Apple Health</h3></div><span class="badge">Not connected</span></div>
@@ -228,11 +247,9 @@ function render() {
 }
 
 function addMenu() {
-  modal('Add to your app', `<div class="action-list">
-    <button data-action="scan"><span>${icon('scan')}</span><strong>Scan food<small>Look up a packaged food by barcode</small></strong>${icon('right')}</button>
-    <button data-action="manual"><span>${icon('edit')}</span><strong>Enter food manually<small>Log nutrition from a label</small></strong>${icon('right')}</button>
-    <button data-action="saved"><span>${icon('menu')}</span><strong>Log saved recipe<small>Choose a dish and portion</small></strong>${icon('right')}</button>
-    <button data-action="new"><span>${icon('book')}</span><strong>New recipe<small>Save a dish to your food menu</small></strong>${icon('right')}</button>
+  modal('Log food', `<div class="action-list">
+    <button data-action="scan"><span>${icon('camera')}</span><strong>Scan food<small>Take or upload a photo</small></strong>${icon('right')}</button>
+    <button data-action="manual"><span>${icon('edit')}</span><strong>Enter manually<small>Enter your food and nutrition</small></strong>${icon('right')}</button>
   </div>`);
 }
 function recipeView(recipe) {
@@ -274,9 +291,6 @@ function recipeEditor(recipe = {}) {
     <p id="form-error" role="alert"></p>
     <div class="modal-actions"><button class="button primary">Save recipe</button></div>
   </form>`);
-}
-function savedRecipes() {
-  modal('Choose a recipe', `<div class="action-list">${!state.recipes.length ? empty('You haven’t saved any recipes yet.', action('new', 'Create a recipe')) : state.recipes.map(recipe => `<button data-action="log" data-id="${esc(recipe.id)}">${image(recipe, 'thumb')}<strong>${esc(recipe.name)}<small>${recipe.calories} kcal per serving</small></strong>${icon('right')}</button>`).join('')}</div>`);
 }
 function portionDescription(log) {
   const reference = log.food.reference;
@@ -367,11 +381,9 @@ document.addEventListener('click', event => {
     case 'new': recipeEditor(); break;
     case 'recipe': recipeView(recipe); break;
     case 'edit-recipe': recipeEditor(recipe); break;
-    case 'saved': savedRecipes(); break;
     case 'log': logForm(recipe); break;
     case 'manual': reviewFood(); break;
     case 'scan': scanFood(); break;
-    case 'photo': photoFood(); break;
     case 'edit-log': {
       const record = state.logs.find(log => log.id === id);
       logForm(record.food, record);
@@ -431,13 +443,19 @@ document.addEventListener('change', event => {
 });
 document.addEventListener('submit', async event => {
   const form = event.target;
-  if (!['filters-form', 'recipe-form', 'pantry-form'].includes(form.id)) return;
+  if (!['filters-form', 'recipe-form', 'pantry-form', 'goal-form'].includes(form.id)) return;
   event.preventDefault();
   const fields = new FormData(form);
   if (form.id === 'filters-form') {
     minFiber = Number(fields.get('fiber'));
     dialog.close();
     render();
+    return;
+  }
+  if (form.id === 'goal-form') {
+    const goal = fields.get('calorie-goal');
+    state.calorieGoal = goal ? Number(goal) : null;
+    if (save()) notify(goal ? 'Calorie goal saved.' : 'Calorie goal cleared.');
     return;
   }
   if (form.id === 'pantry-form') {
@@ -486,99 +504,80 @@ document.addEventListener('submit', async event => {
   recipeView(next);
 });
 function scanFood() {
-  modal('Scan food', `<form id="barcode-form" class="api-form">
-    <label>UPC or EAN barcode<input name="barcode" type="text" inputmode="numeric" autocomplete="off" maxlength="14" placeholder="Enter the digits on the package" required></label>
-    <label>Or take a barcode photo<input name="photo" type="file" accept="image/*" capture="environment"></label>
-    <p role="status"></p>
-    <button class="button primary">Look up barcode</button>
-    <div class="modal-actions start">
-      ${action('photo', 'Use a food or label photo', { glyph: 'camera' })}
-      ${action('manual', 'Enter manually', { style: 'quiet' })}
+  modal('Scan food', `<div class="api-form" id="scan-panel">
+    <p>Take a photo of a barcode, nutrition label, or meal. If we can’t find a barcode match, the photo goes to OpenAI for an estimate you can review.</p>
+    <div class="scan-actions">
+      <button class="button primary" type="button" data-picker="camera">${icon('camera', 17)} Take photo</button>
+      <button class="button secondary" type="button" data-picker="upload">Upload photo</button>
     </div>
-  </form>`);
-  const form = dialog.querySelector('form');
-  const showStatus = message => { form.querySelector('[role="status"]').textContent = message; };
-  const submit = form.querySelector('button:not([type])');
-  form.elements.photo.addEventListener('change', async () => {
-    const file = form.elements.photo.files[0];
-    if (!file) return;
-    if (file.size > 18_000_000) {
-      showStatus('Choose a smaller barcode photo or type the digits.');
-      return;
-    }
-    submit.disabled = true;
-    showStatus('Reading barcode…');
-    try {
-      form.elements.barcode.value = await readBarcode(file);
-      showStatus('');
-      submit.disabled = false;
-      if (form.isConnected && dialog.open) form.requestSubmit();
-    } catch {
-      showStatus('Couldn’t read the barcode. Try a clear, close-up photo or type the digits.');
-    } finally {
-      submit.disabled = false;
-    }
-  });
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    submit.disabled = true;
-    showStatus('Looking up barcode…');
-    const result = await foodRequest('/api/food?' + new URLSearchParams({ barcode: form.elements.barcode.value.trim() }));
-    if (!form.isConnected || !dialog.open) return;
-    if (result.error) {
-      showStatus(result.error + ' Try a label photo or enter the nutrition manually.');
-      submit.disabled = false;
-    } else {
-      reviewFood(result);
-    }
-  });
-}
-
-let photoAccessCode = '';
-function photoFood() {
-  modal('Estimate from a photo', `<form class="api-form">
-    <p>Use a readable Nutrition Facts label for packaged food, or a photo of the meal. A meal photo can only give a rough estimate.</p>
-    <label>Food or label photo<input name="photo" type="file" accept="image/*" capture="environment" required></label>
-    <label>Photo-estimate access code<input type="password" name="access" autocomplete="off" maxlength="256"></label>
-    <p>The photo is sent to OpenAI to estimate nutrition. Review the result before logging.</p>
+    <input id="scan-camera" type="file" accept="image/*" capture="environment" aria-label="Take photo" hidden>
+    <input id="scan-upload" type="file" accept="image/*" aria-label="Upload photo" hidden>
+    <img class="scan-preview" alt="Selected food photo" hidden>
     <p role="status"></p>
-    <div class="modal-actions">${action('manual', 'Enter manually', { style: 'quiet' })}<button class="button primary">Send photo to estimate</button></div>
-  </form>`);
-  const form = dialog.querySelector('form');
-  form.elements.access.value = photoAccessCode;
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const status = form.querySelector('[role="status"]');
-    const submit = form.querySelector('button:not([type])');
-    const file = form.elements.photo.files[0];
+    ${action('manual', 'Enter manually', { style: 'quiet' })}
+  </div>`);
+  const panel = dialog.querySelector('#scan-panel');
+  const inputs = [...panel.querySelectorAll('input[type="file"]')];
+  const buttons = [...panel.querySelectorAll('[data-picker]')];
+  const status = panel.querySelector('[role="status"]');
+  const preview = panel.querySelector('img');
+  const active = () => panel.isConnected && dialog.open;
+  for (const button of buttons) {
+    button.addEventListener('click', () => panel.querySelector('#scan-' + button.dataset.picker).click());
+  }
+
+  async function fromPhoto(file) {
+    if (!file || buttons[0].disabled) return;
     if (file.size > 18_000_000) {
       status.textContent = 'Choose a smaller photo.';
       return;
     }
-    submit.disabled = true;
-    status.textContent = 'Preparing photo…';
+    for (const button of buttons) button.disabled = true;
+    status.textContent = 'Checking your photo…';
+    preview.hidden = true;
     try {
       const image = await processPhoto(file, 1600);
-      if (!form.isConnected || !dialog.open) return;
-      status.textContent = 'Estimating nutrition…';
-      const result = await foodRequest('/api/estimate', {
+      if (!active()) return;
+      preview.src = image;
+      preview.hidden = false;
+
+      const barcode = await readBarcode(file).catch(() => null);
+      if (!active()) return;
+      if (barcode) {
+        status.textContent = 'Looking up the product…';
+        const match = await foodRequest('/api/food?' + new URLSearchParams({ barcode }));
+        if (!active()) return;
+        if (!match.error) {
+          reviewFood(match);
+          return;
+        }
+      }
+
+      status.textContent = 'Estimating nutrition from your photo…';
+      const estimate = await foodRequest('/api/estimate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + form.elements.access.value },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image }),
       });
-      if (!form.isConnected || !dialog.open) return;
-      if (result.error) {
-        status.textContent = result.error;
+      if (!active()) return;
+      if (estimate.error) {
+        status.textContent = estimate.error;
       } else {
-        photoAccessCode = form.elements.access.value;
-        reviewFood(result);
+        reviewFood(estimate);
       }
     } catch {
-      status.textContent = 'Choose a supported image, such as JPEG or PNG.';
+      status.textContent = 'Couldn’t read this photo. Try another image or enter the food manually.';
     } finally {
-      submit.disabled = false;
+      for (const button of buttons) button.disabled = false;
     }
-  });
+  }
+  for (const input of inputs) {
+    input.addEventListener('change', () => {
+      const file = input.files[0];
+      input.value = '';
+      void fromPhoto(file);
+    });
+  }
 }
 
 const sources = { openfoodfacts: 'Open Food Facts', 'photo-label': 'AI-read label', 'photo-estimate': 'AI photo estimate', manual: 'Manual entry' };
