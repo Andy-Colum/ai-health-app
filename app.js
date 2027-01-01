@@ -1,4 +1,4 @@
-import { recipes, ingredients, demoFood } from './data.js';
+import { foodRequest, readBarcode } from './food.js';
 import { icon } from './icons.js';
 
 const main = document.querySelector('main');
@@ -14,13 +14,15 @@ const shift = (value, days) => {
 const format = (value, options) => parseDate(value).toLocaleDateString('en-US', options);
 const longDate = value => format(value, { weekday: 'long', month: 'long', day: 'numeric' });
 const today = dateKey();
-const snapshot = ({ name, photo, ...food }) => ({ name, photo, ...Object.fromEntries(Object.keys(metrics).map(key => [key, food[key] || 0])) });
+const snapshot = ({ name, photo, source, barcode, reference, ...food }) => ({
+  name, photo, source, barcode, reference,
+  ...Object.fromEntries(Object.keys(metrics).map(key => [key, food[key] ?? null])),
+});
 const entry = (food, servings, date) => ({ id: crypto.randomUUID(), food: snapshot(food), servings, date });
 const initial = {
-  recipes, logs: [entry(recipes[2], 1, today), entry(recipes[0], 1, today)],
-  plans: [], pantry: ['Spinach', 'Lemon', 'Eggs', 'Chickpeas'], email: '', consent: false,
+  recipes: [], logs: [], plans: [], pantry: [],
 };
-const storageKey = 'ai-health-app-v1';
+const storageKey = 'ai-health-tracker-v1';
 let state;
 try {
   state = JSON.parse(localStorage.getItem(storageKey)) || initial;
@@ -140,16 +142,16 @@ function todayView() {
         <div class="section-heading"><h2>Food log</h2><span>${logs.length} ${logs.length === 1 ? 'entry' : 'entries'}</span></div>
         ${logs.length ? logs.map(log => `<div class="log-row">
           ${image(log.food, 'thumb')}
-          <div><h3>${esc(log.food.name)}</h3><p>${log.servings} ${log.servings === 1 ? 'serving' : 'servings'}</p></div>
+          <div><h3>${esc(log.food.name)}</h3><p>${esc(portionDescription(log))}</p></div>
           <strong>${Math.round(log.food.calories * log.servings)} <small>kcal</small></strong>
           ${iconButton('edit-log', 'Edit ' + log.food.name, 'edit', log.id)}
         </div>`).join('') : empty('No food logged for this day.', action('add', 'Log food'))}
       </section>
     </div>
-    <section class="suggestions">
+    ${state.recipes.length ? `<section class="suggestions">
       <div class="section-heading"><h2>From your food menu</h2>${action('nav', 'View food menu', { id: 'menu', style: 'quiet', glyph: 'arrow' })}</div>
       <div class="recipe-grid">${state.recipes.slice(0, 3).map(foodCard).join('')}</div>
-    </section>`;
+    </section>` : ''}`;
 }
 function menuView() {
   return `${heading('Food menu', 'Browse your saved dishes.', action('new', 'New recipe', { glyph: 'add', style: 'primary' }))}
@@ -167,6 +169,7 @@ function menuResults() {
     const matches = filter === 'All' || recipe.category === filter || (filter === 'High fiber' && recipe.fiber >= 6);
     return matches && recipe.fiber >= minFiber && `${recipe.name} ${recipe.ingredients}`.toLowerCase().includes(query.trim().toLowerCase());
   });
+  if (!state.recipes.length) return empty('Your saved recipes will appear here.', action('new', 'Create a recipe'));
   return results.length ? results.map(foodCard).join('') : empty('No recipes match these filters.', action('reset-filters', 'Clear filters'));
 }
 const ingredientNames = recipe => recipe.ingredients.split('\n').map(line => line.split(/\s+[—–-]\s+/)[0].trim()).filter(Boolean);
@@ -196,38 +199,40 @@ function planView() {
       }).join('') : '<p class="muted">No meals planned for this day.</p>'}
     </section>
     <div class="plan-layout">
-      <section class="panel"><h2>Ingredients on hand</h2><div class="chips pantry">
-        ${ingredients.map(name => `<button class="chip" data-action="pantry" data-id="${name}" aria-pressed="${state.pantry.includes(name)}">${name}</button>`).join('')}
-      </div></section>
+      <section class="panel"><h2>Ingredients on hand</h2>
+        <form id="pantry-form" class="pantry-form"><label>Ingredient<input required name="ingredient" type="text" maxlength="60" placeholder="e.g. spinach"></label><button class="button secondary">Add</button></form>
+        <div class="chips pantry">
+        ${[...new Map([...state.pantry, ...state.recipes.flatMap(ingredientNames)].map(name => [name.toLowerCase(), name])).values()].map(name =>
+          `<button class="chip" data-action="pantry" data-id="${esc(name)}" aria-pressed="${state.pantry.some(item => item.toLowerCase() === name.toLowerCase())}">${esc(name)}</button>`).join('')}
+        </div></section>
       <section class="panel"><h2>Grocery list</h2>${grocery.length ? `<ul class="groceries">${grocery.map(name => `<li>${esc(name)}</li>`).join('')}</ul>` : '<p class="muted">Ingredients to buy will appear here when you plan meals.</p>'}</section>
     </div>
     <section class="suggestions"><h2>What matters this week?</h2>
       <div class="chips">${Object.keys(scores).map(name => `<button class="chip" data-action="priority" data-id="${name}" aria-pressed="${priority === name}">${name}</button>`).join('')}</div>
-      <div class="plan-recipes">${ranked.map(recipe => `<div class="panel suggestion-row">${image(recipe, 'thumb')}<div><h3>${esc(recipe.name)}</h3><p>${shopping(recipe).length} to buy · ${recipe.minutes} min · ${recipe.protein} g protein${recipe.cost != null ? ` · ~$${recipe.cost.toFixed(2)}/serving` : ''}</p></div>${action('plan-meal', 'Plan meal', { id: recipe.id })}</div>`).join('')}</div>
+      <div class="plan-recipes">${!ranked.length ? empty('Save a recipe to get meal suggestions.', action('new', 'New recipe')) : ranked.map(recipe => `<div class="panel suggestion-row">${image(recipe, 'thumb')}<div><h3>${esc(recipe.name)}</h3><p>${shopping(recipe).length} to buy · ${recipe.minutes} min · ${recipe.protein} g protein${recipe.cost != null ? ` · ~$${recipe.cost.toFixed(2)}/serving` : ''}</p></div>${action('plan-meal', 'Plan meal', { id: recipe.id })}</div>`).join('')}</div>
     </section>`;
 }
 function profileView() {
-  return `${heading('Personal information', 'Manage this browser’s demo preferences.')}
+  return `${heading('Profile', '')}
     <section class="panel profile-panel">
-      <form id="profile-form"><label>Email <input type="email" name="email" placeholder="you@example.com" value="${esc(state.email)}"></label><button class="button secondary">Save email</button></form>
-      <div class="settings-row"><div><h3>Password</h3><p>Account sign-in is unavailable in this prototype.</p></div></div>
-      <div class="settings-row"><div><h3>Connected accounts</h3><p>Apple Health</p></div><span class="badge">Not connected</span></div>
-      <div class="settings-row"><div><h3>Data consent</h3><p>Recipe and meal entries stay in this browser.</p></div>
-      <label class="checkbox"><input id="consent" type="checkbox" ${state.consent ? 'checked' : ''}> Acknowledge</label></div>
+      <div class="settings-row"><div><h3>Data storage</h3><p>Your recipes, meals, and food log are stored in this browser. They do not sync across devices.</p></div></div>
+      <div class="settings-row"><div><h3>Food data</h3><p>Barcode matches come from <a href="https://world.openfoodfacts.org/" rel="noreferrer" target="_blank">Open Food Facts</a>.</p></div></div>
+      <div class="settings-row"><div><h3>Apple Health</h3></div><span class="badge">Not connected</span></div>
     </section>`;
 }
 function render() {
-  document.querySelector('#sidebar').innerHTML = brand + `<nav aria-label="Main navigation">${navigation()}</nav><div class="sidebar-footer"><span></span> Demo workspace</div>`;
-  document.querySelector('#mobile-header').innerHTML = brand + '<span class="badge">Demo</span>';
+  document.querySelector('#sidebar').innerHTML = brand + `<nav aria-label="Main navigation">${navigation()}</nav><div class="sidebar-footer"><span></span> Stored on this device</div>`;
+  document.querySelector('#mobile-header').innerHTML = brand;
   document.querySelector('#mobile-nav').innerHTML = navigation();
   main.innerHTML = ({ today: todayView, menu: menuView, plan: planView, profile: profileView })[screen]();
 }
 
 function addMenu() {
   modal('Add to your app', `<div class="action-list">
+    <button data-action="scan"><span>${icon('scan')}</span><strong>Scan food<small>Look up a packaged food by barcode</small></strong>${icon('right')}</button>
+    <button data-action="manual"><span>${icon('edit')}</span><strong>Enter food manually<small>Log nutrition from a label</small></strong>${icon('right')}</button>
     <button data-action="saved"><span>${icon('menu')}</span><strong>Log saved recipe<small>Choose a dish and portion</small></strong>${icon('right')}</button>
     <button data-action="new"><span>${icon('book')}</span><strong>New recipe<small>Save a dish to your food menu</small></strong>${icon('right')}</button>
-    <button data-action="scan"><span>${icon('scan')}</span><strong>Scan food<small>Try a sample packaged food</small></strong>${icon('right')}</button>
   </div>`);
 }
 function recipeView(recipe) {
@@ -271,15 +276,23 @@ function recipeEditor(recipe = {}) {
   </form>`);
 }
 function savedRecipes() {
-  modal('Choose a recipe', `<div class="action-list">${state.recipes.map(recipe => `<button data-action="log" data-id="${esc(recipe.id)}">${image(recipe, 'thumb')}<strong>${esc(recipe.name)}<small>${recipe.calories} kcal per serving</small></strong>${icon('right')}</button>`).join('')}</div>`);
+  modal('Choose a recipe', `<div class="action-list">${!state.recipes.length ? empty('You haven’t saved any recipes yet.', action('new', 'Create a recipe')) : state.recipes.map(recipe => `<button data-action="log" data-id="${esc(recipe.id)}">${image(recipe, 'thumb')}<strong>${esc(recipe.name)}<small>${recipe.calories} kcal per serving</small></strong>${icon('right')}</button>`).join('')}</div>`);
+}
+function portionDescription(log) {
+  const reference = log.food.reference;
+  if (reference?.amount && reference.unit) return round(reference.amount * log.servings) + ' ' + reference.unit;
+  return log.servings + (log.servings === 1 ? ' serving' : ' servings');
 }
 function logForm(food, record) {
   const amount = record?.servings ?? 1;
   modal(record ? 'Edit food entry' : 'Log portion', `<form id="log-form">
     <h3>${esc(food.name)}</h3>
-    <div class="fields"><label>Servings<input name="servings" type="number" min="0.01" max="100" step="0.01" value="${amount}" required inputmode="decimal"></label>
+    ${food.source ? `<span class="badge">${esc(sources[food.source])}</span>` : ''}
+    ${food.reference ? `<p class="muted">Nutrition reference: ${esc(food.reference.label)}</p>` : ''}
+    <div class="fields"><label>Servings<input name="servings" type="number" min="0.001" max="100" step="0.001" value="${amount}" required inputmode="decimal"></label>
     <label>Date<input name="date" type="date" value="${record?.date || selectedDate}" required></label></div>
     <div class="chips">${[0.5, 1, 1.5, 2].map(size => `<button type="button" class="chip" data-action="portion" data-id="${size}" aria-pressed="${amount === size}">${size}×</button>`).join('')}</div>
+    ${food.reference?.amount ? `<label>Amount eaten (${food.reference.unit})<input name="weight" type="number" min="0.01" step="any" value="${round(amount * food.reference.amount)}" inputmode="decimal"></label>` : ''}
     <div id="portion-preview" aria-live="polite">${metricStrip(food, amount)}</div>
     <div class="modal-actions">${record ? action('remove-log', 'Delete entry', { id: record.id, style: 'quiet' }) : ''}<button class="button primary">${record ? 'Save changes' : 'Log food'}</button></div>
   </form>`);
@@ -289,7 +302,15 @@ function logForm(food, record) {
     dialog.querySelector('#portion-preview').innerHTML = metricStrip(food, servings);
     dialog.querySelectorAll('[data-action="portion"]').forEach(button => button.setAttribute('aria-pressed', Number(button.dataset.id) === servings));
   };
-  form.elements.servings.addEventListener('input', update);
+  const { servings, weight } = form.elements;
+  servings.addEventListener('input', () => {
+    if (weight) weight.value = servings.value ? round(Number(servings.value) * food.reference.amount) : '';
+    update();
+  });
+  weight?.addEventListener('input', () => {
+    servings.value = weight.value ? (Number(weight.value) / food.reference.amount).toFixed(3) : '';
+    update();
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     const next = entry(food, Number(form.elements.servings.value), form.elements.date.value);
@@ -314,13 +335,13 @@ function planForm(recipe) {
     finish('Meal planned.');
   });
 }
-async function processPhoto(file) {
+async function processPhoto(file, maxDimension = 900) {
   const resource = URL.createObjectURL(file);
   try {
     const picture = new Image();
     picture.src = resource;
     await picture.decode();
-    const scale = Math.min(1, 900 / Math.max(picture.width, picture.height));
+    const scale = Math.min(1, maxDimension / Math.max(picture.width, picture.height));
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(picture.width * scale));
     canvas.height = Math.max(1, Math.round(picture.height * scale));
@@ -348,10 +369,9 @@ document.addEventListener('click', event => {
     case 'edit-recipe': recipeEditor(recipe); break;
     case 'saved': savedRecipes(); break;
     case 'log': logForm(recipe); break;
-    case 'sample': logForm(demoFood); break;
-    case 'scan':
-      modal('Scan food', `<div class="scan-frame">${icon('scan', 76)}</div><p>This demo uses a sample nutrition label.</p>${action('sample', 'Use sample product', { style: 'primary' })}`);
-      break;
+    case 'manual': reviewFood(); break;
+    case 'scan': scanFood(); break;
+    case 'photo': photoFood(); break;
     case 'edit-log': {
       const record = state.logs.find(log => log.id === id);
       logForm(record.food, record);
@@ -369,9 +389,12 @@ document.addEventListener('click', event => {
     }
     case 'day-back': selectedDate = shift(selectedDate, -1); render(); break;
     case 'day-next': selectedDate = shift(selectedDate, 1); render(); break;
-    case 'nutrition':
-      modal('Nutrition details', `<p>${longDate(selectedDate)}</p>${metricStrip(daySummary().totals, 1, Object.keys(metrics))}<p class="muted">Totals are estimates based on the portions logged.</p>`);
+    case 'nutrition': {
+      const { logs, totals } = daySummary();
+      const fiberNote = logs.some(log => log.food.fiber == null) ? ' Some entries are missing fiber.' : '';
+      modal('Nutrition details', `<p>${longDate(selectedDate)}</p>${metricStrip(totals, 1, Object.keys(metrics))}<p class="muted">Totals are estimates based on the portions logged.${fiberNote}</p>`);
       break;
+    }
     case 'filter': filter = id; render(); break;
     case 'reset-filters': filter = 'All'; minFiber = 0; query = ''; render(); break;
     case 'more-filters':
@@ -387,7 +410,7 @@ document.addEventListener('click', event => {
       finish('Meal removed from plan.');
       break;
     case 'pantry':
-      state.pantry = state.pantry.includes(id) ? state.pantry.filter(name => name !== id) : [...state.pantry, id];
+      state.pantry = state.pantry.some(name => name.toLowerCase() === id.toLowerCase()) ? state.pantry.filter(name => name.toLowerCase() !== id.toLowerCase()) : [...state.pantry, id];
       save();
       render();
       break;
@@ -405,14 +428,10 @@ document.addEventListener('change', event => {
     selectedDate = event.target.value;
     render();
   }
-  if (event.target.id === 'consent') {
-    state.consent = event.target.checked;
-    save();
-  }
 });
 document.addEventListener('submit', async event => {
   const form = event.target;
-  if (!['filters-form', 'recipe-form', 'profile-form'].includes(form.id)) return;
+  if (!['filters-form', 'recipe-form', 'pantry-form'].includes(form.id)) return;
   event.preventDefault();
   const fields = new FormData(form);
   if (form.id === 'filters-form') {
@@ -421,9 +440,13 @@ document.addEventListener('submit', async event => {
     render();
     return;
   }
-  if (form.id === 'profile-form') {
-    state.email = fields.get('email');
-    if (save()) notify('Email saved in this browser.');
+  if (form.id === 'pantry-form') {
+    const name = fields.get('ingredient').trim();
+    if (name && !state.pantry.some(item => item.toLowerCase() === name.toLowerCase())) {
+      state.pantry.push(name);
+      save();
+    }
+    render();
     return;
   }
   const recipe = byId(form.dataset.id);
@@ -462,4 +485,135 @@ document.addEventListener('submit', async event => {
   finish('Recipe saved.');
   recipeView(next);
 });
+function scanFood() {
+  modal('Scan food', `<form id="barcode-form" class="api-form">
+    <label>UPC or EAN barcode<input name="barcode" type="text" inputmode="numeric" autocomplete="off" maxlength="14" placeholder="Enter the digits on the package" required></label>
+    <label>Or take a barcode photo<input name="photo" type="file" accept="image/*" capture="environment"></label>
+    <p role="status"></p>
+    <button class="button primary">Look up barcode</button>
+    <div class="modal-actions start">
+      ${action('photo', 'Use a food or label photo', { glyph: 'camera' })}
+      ${action('manual', 'Enter manually', { style: 'quiet' })}
+    </div>
+  </form>`);
+  const form = dialog.querySelector('form');
+  const showStatus = message => { form.querySelector('[role="status"]').textContent = message; };
+  const submit = form.querySelector('button:not([type])');
+  form.elements.photo.addEventListener('change', async () => {
+    const file = form.elements.photo.files[0];
+    if (!file) return;
+    if (file.size > 18_000_000) {
+      showStatus('Choose a smaller barcode photo or type the digits.');
+      return;
+    }
+    submit.disabled = true;
+    showStatus('Reading barcode…');
+    try {
+      form.elements.barcode.value = await readBarcode(file);
+      showStatus('');
+      submit.disabled = false;
+      if (form.isConnected && dialog.open) form.requestSubmit();
+    } catch {
+      showStatus('Couldn’t read the barcode. Try a clear, close-up photo or type the digits.');
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    showStatus('Looking up barcode…');
+    const result = await foodRequest('/api/food?' + new URLSearchParams({ barcode: form.elements.barcode.value.trim() }));
+    if (!form.isConnected || !dialog.open) return;
+    if (result.error) {
+      showStatus(result.error + ' Try a label photo or enter the nutrition manually.');
+      submit.disabled = false;
+    } else {
+      reviewFood(result);
+    }
+  });
+}
+
+let photoAccessCode = '';
+function photoFood() {
+  modal('Estimate from a photo', `<form class="api-form">
+    <p>Use a readable Nutrition Facts label for packaged food, or a photo of the meal. A meal photo can only give a rough estimate.</p>
+    <label>Food or label photo<input name="photo" type="file" accept="image/*" capture="environment" required></label>
+    <label>Photo-estimate access code<input type="password" name="access" autocomplete="off" maxlength="256"></label>
+    <p>The photo is sent to OpenAI to estimate nutrition. Review the result before logging.</p>
+    <p role="status"></p>
+    <div class="modal-actions">${action('manual', 'Enter manually', { style: 'quiet' })}<button class="button primary">Send photo to estimate</button></div>
+  </form>`);
+  const form = dialog.querySelector('form');
+  form.elements.access.value = photoAccessCode;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const status = form.querySelector('[role="status"]');
+    const submit = form.querySelector('button:not([type])');
+    const file = form.elements.photo.files[0];
+    if (file.size > 18_000_000) {
+      status.textContent = 'Choose a smaller photo.';
+      return;
+    }
+    submit.disabled = true;
+    status.textContent = 'Preparing photo…';
+    try {
+      const image = await processPhoto(file, 1600);
+      if (!form.isConnected || !dialog.open) return;
+      status.textContent = 'Estimating nutrition…';
+      const result = await foodRequest('/api/estimate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + form.elements.access.value },
+        body: JSON.stringify({ image }),
+      });
+      if (!form.isConnected || !dialog.open) return;
+      if (result.error) {
+        status.textContent = result.error;
+      } else {
+        photoAccessCode = form.elements.access.value;
+        reviewFood(result);
+      }
+    } catch {
+      status.textContent = 'Choose a supported image, such as JPEG or PNG.';
+    } finally {
+      submit.disabled = false;
+    }
+  });
+}
+
+const sources = { openfoodfacts: 'Open Food Facts', 'photo-label': 'AI-read label', 'photo-estimate': 'AI photo estimate', manual: 'Manual entry' };
+function reviewFood(food = {}) {
+  const source = food.source || 'manual';
+  modal(source === 'manual' ? 'Enter food manually' : 'Review nutrition', `<form class="api-form">
+    ${source !== 'manual' ? `<p class="nutrition-source">${source === 'openfoodfacts'
+      ? `<a href="https://world.openfoodfacts.org/product/${esc(food.barcode)}" target="_blank" rel="noreferrer">Open Food Facts</a>`
+      : sources[source]}${food.note ? ' · ' + esc(food.note) : ''}</p>` : ''}
+    <label>Food name<input name="name" required maxlength="150" value="${esc(food.name)}"></label>
+    <label>Nutrition reference<input name="reference" required maxlength="80" value="${esc(food.reference?.label || '1 serving')}" placeholder="e.g. 30 g or 1 slice"></label>
+    <p>Enter nutrition for that single reference portion. Fiber is optional.</p>
+    <div class="fields">${Object.entries(metrics).map(([key, label]) =>
+      `<label>${label} (${key === 'calories' ? 'kcal' : 'g'})<input name="${key}" type="number" min="0" max="10000" step="any" inputmode="decimal" value="${esc(food[key])}" ${key === 'fiber' ? '' : 'required'}></label>`).join('')}</div>
+    <div class="modal-actions"><button class="button primary">Choose portion</button></div>
+  </form>`);
+  const form = dialog.querySelector('form');
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const { name, reference } = form.elements;
+    if (!name.value.trim() || !reference.value.trim()) {
+      const field = !name.value.trim() ? name : reference;
+      field.value = '';
+      field.reportValidity();
+      return;
+    }
+    const keepMeasure = reference.value.trim() === food.reference?.label;
+    const amounts = Object.fromEntries(Object.keys(metrics).map(key => {
+      const value = form.elements[key].value;
+      return [key, value === '' ? null : Number(value)];
+    }));
+    logForm({
+      name: name.value.trim(), ...amounts, source, barcode: food.barcode,
+      reference: { ...(keepMeasure ? food.reference : {}), label: reference.value.trim() },
+    });
+  });
+}
 render();

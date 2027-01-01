@@ -190,3 +190,10 @@ legend { font-size: .86rem; font-weight: 700; }
   dialog { margin: auto; padding: 14px; }
   .button { padding-inline: 10px; }
 }
+.pantry-form { display: flex; align-items: end; gap: 8px; margin-top: 10px; }
+.pantry-form label { flex: 1; min-width: 0; }
+.api-form { display: grid; gap: 12px; }
+.api-form p, .nutrition-source { font-size: .86rem; }
+.api-form [role="status"]:empty { display: none; }
+.nutrition-source { background: #edf1e6; border-radius: 8px; padding: 9px; }
+.settings-row a, .nutrition-source a { color: var(--deep); }
